@@ -1,7 +1,7 @@
 defmodule Isent.MixProject do
   use Mix.Project
 
-  @version "0.1.0-dev"
+  @version "1.0.0"
   @source_url "https://github.com/isent-dev/isent-elixir"
 
   def project do
