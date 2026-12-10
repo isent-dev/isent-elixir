@@ -1,0 +1,200 @@
+name: Live smoke
+
+# Sends one test-mode email and reads it back by id on the minimum supported runtime.
+# Preparation (installs/builds) runs in secret-free prepare-repo; the fresh smoke job runs ONLY actions/checkout
+# and actions/download-artifact, verifies strict SHA-256 digests and GITHUB_SHA commit binding, and passes
+# ISENT_API_KEY / ISENT_SMOKE_FROM only to the Send and read back step.
+
+on:
+  schedule:
+    - cron: "41 5 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Check for an API key
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      run: ${{ steps.check.outputs.run }}
+    steps:
+      - id: check
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          REPO: ${{ github.repository }}
+          VISIBILITY: ${{ github.event.repository.visibility }}
+          HAS_KEY: ${{ secrets.ISENT_API_KEY != '' }}
+          HAS_FROM: ${{ secrets.ISENT_SMOKE_FROM != '' }}
+        run: |
+          if [ "$REPO" != "isent-dev/isent-elixir" ] || [ "$REF" != "refs/heads/main" ]; then
+            echo "::error title=Live smoke refused::Live smoke runs only on isent-dev/isent-elixir refs/heads/main (got $REPO $REF)."
+            exit 1
+          fi
+          if [ "$EVENT" = "schedule" ] && [ "$VISIBILITY" != "public" ] && [ "$(date -u +%u)" != "1" ]; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$HAS_KEY" != "true" ] || [ "$HAS_FROM" != "true" ]; then
+            if [ "$EVENT" = "schedule" ]; then
+              echo "::notice::ISENT_API_KEY or ISENT_SMOKE_FROM not configured; skipping scheduled smoke."
+              echo "run=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "::error::ISENT_API_KEY and ISENT_SMOKE_FROM secrets are required for manual smoke runs."
+            exit 1
+          fi
+          echo "run=true" >> "$GITHUB_OUTPUT"
+
+  prepare-repo:
+    name: Prepare locked runtime (Elixir)
+    needs: check
+    if: github.ref == 'refs/heads/main' && needs.check.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          fetch-depth: "1"
+          persist-credentials: false
+      - name: Initialize repo smoke bundle metadata
+        run: |
+          mkdir -p "$RUNNER_TEMP/smoke-bundle"
+          head_sha=$(git rev-parse --verify HEAD)
+          if [ -z "${GITHUB_SHA:-}" ] || [ "$head_sha" != "$GITHUB_SHA" ]; then
+            echo "::error::Checked-out refs/heads/main ($head_sha) does not match triggering commit (${GITHUB_SHA:-unset})."
+            exit 1
+          fi
+          jq -n --arg sha "$head_sha" '{source: "repo", headSha: $sha}' > "$RUNNER_TEMP/smoke-bundle/meta.json"
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
+        with:
+          otp-version: "26.2"
+          elixir-version: "1.15.8"
+      - name: Compile locked Elixir OTP smoke release
+        env:
+          MIX_ENV: prod
+        run: |
+          mix local.hex --force --if-missing
+          mix local.rebar --force --if-missing
+          elixir_ver=$(sed -n 's/.*@version "\([^"]*\)".*/\1/p' "$GITHUB_WORKSPACE/mix.exs" | head -n 1)
+          test -n "$elixir_ver"
+          mkdir -p "$RUNNER_TEMP/elixir-smoke-app/lib"
+          cp "$GITHUB_WORKSPACE/mix.lock" "$RUNNER_TEMP/elixir-smoke-app/mix.lock"
+          cat > "$RUNNER_TEMP/elixir-smoke-app/mix.exs" <<EOF
+          defmodule IsentSmokeApp.MixProject do
+            use Mix.Project
+            def project do
+              [
+                app: :isent_smoke_app,
+                version: "$elixir_ver",
+                elixir: "~> 1.15",
+                start_permanent: true,
+                deps: [{:isent, path: "$GITHUB_WORKSPACE"}],
+                releases: [smoke: [include_executables_for: [:unix]]]
+              ]
+            end
+            def application, do: [extra_applications: [:logger, :crypto, :isent]]
+          end
+          EOF
+          grep -v '^if System\.get_env("ISENT_SMOKE_LOAD_ONLY")' "$GITHUB_WORKSPACE/examples/smoke.exs" > "$RUNNER_TEMP/elixir-smoke-app/lib/isent_smoke.ex"
+          cat > "$RUNNER_TEMP/elixir-smoke-app/lib/isent_smoke_app.ex" <<'EOF'
+          defmodule IsentSmokeApp do
+            def run do
+              try do
+                {:ok, _} = Application.ensure_all_started(:isent_smoke_app)
+                Isent.Smoke.main()
+              rescue
+                _ ->
+                  IO.puts(:stderr, "smoke: FAIL smoke bootstrap failed.")
+                  System.halt(1)
+              catch
+                _, _ ->
+                  IO.puts(:stderr, "smoke: FAIL smoke bootstrap failed.")
+                  System.halt(1)
+              end
+            end
+          end
+          EOF
+          (
+            cd "$RUNNER_TEMP/elixir-smoke-app"
+            mix deps.get --only prod
+            elixir -e '
+              {orig, _} = Code.eval_file(Enum.at(System.argv(), 0))
+              {curr, _} = Code.eval_file(Enum.at(System.argv(), 1))
+              true = is_map(orig) and is_map(curr) and map_size(curr) > 0
+              Enum.each(curr, fn {app, entry} ->
+                if Map.fetch(orig, app) != {:ok, entry} do
+                  IO.puts(:stderr, "Unexpected or drifted Mix dependency in lockfile: #{inspect(app)}")
+                  System.halt(1)
+                end
+              end)
+            ' "$GITHUB_WORKSPACE/mix.lock" "$RUNNER_TEMP/elixir-smoke-app/mix.lock"
+            mix release smoke --path "$RUNNER_TEMP/elixir-smoke-rel" --overwrite
+          )
+          tar -C "$RUNNER_TEMP/elixir-smoke-rel" -czf "$RUNNER_TEMP/smoke-bundle/elixir-smoke-rel.tar.gz" .
+          rel_sha=$(sha256sum "$RUNNER_TEMP/smoke-bundle/elixir-smoke-rel.tar.gz" | awk '{print $1}')
+          jq --arg rel "$rel_sha" '.elixirRelSha256 = $rel' "$RUNNER_TEMP/smoke-bundle/meta.json" > "$RUNNER_TEMP/smoke-bundle/meta.tmp"
+          mv "$RUNNER_TEMP/smoke-bundle/meta.tmp" "$RUNNER_TEMP/smoke-bundle/meta.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: smoke-repo-bundle
+          path: ${{ runner.temp }}/smoke-bundle
+          retention-days: 1
+          if-no-files-found: error
+
+  smoke:
+    name: Smoke (Elixir)
+    needs: [check, prepare-repo]
+    if: github.ref == 'refs/heads/main' && needs.check.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          fetch-depth: "1"
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: smoke-repo-bundle
+          path: ${{ runner.temp }}/smoke-bundle
+      - name: Verify repo smoke bundle metadata
+        run: |
+          head_sha=$(git rev-parse --verify HEAD)
+          meta_sha=$(jq -r .headSha "$RUNNER_TEMP/smoke-bundle/meta.json")
+          if [ -z "${GITHUB_SHA:-}" ] || [ "$head_sha" != "$GITHUB_SHA" ] || [ "$meta_sha" != "$GITHUB_SHA" ]; then
+            echo "::error::Repo smoke bundle ($meta_sha) or checked-out HEAD ($head_sha) does not match triggering commit (${GITHUB_SHA:-unset})."
+            exit 1
+          fi
+      - name: Verify and unpack Elixir OTP smoke release
+        run: |
+          rel_sha=$(jq -r .elixirRelSha256 "$RUNNER_TEMP/smoke-bundle/meta.json")
+          printf '%s  %s\n' "$rel_sha" "$RUNNER_TEMP/smoke-bundle/elixir-smoke-rel.tar.gz" > "$RUNNER_TEMP/elixir.sha256"
+          sha256sum --check --strict "$RUNNER_TEMP/elixir.sha256"
+          mkdir -p "$RUNNER_TEMP/elixir-smoke-rel"
+          tar -C "$RUNNER_TEMP/elixir-smoke-rel" -xzf "$RUNNER_TEMP/smoke-bundle/elixir-smoke-rel.tar.gz"
+      - name: Send and read back (Elixir)
+        env:
+          ISENT_API_KEY: ${{ secrets.ISENT_API_KEY }}
+          ISENT_SMOKE_FROM: ${{ secrets.ISENT_SMOKE_FROM }}
+          ISENT_SMOKE_TO: ${{ secrets.ISENT_SMOKE_TO }}
+        run: |
+          "$RUNNER_TEMP/elixir-smoke-rel/bin/smoke" eval 'IsentSmokeApp.run()'
