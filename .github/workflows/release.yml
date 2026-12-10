@@ -1,0 +1,192 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Re-run build & publish for the checked-out vX.Y.Z tag (must be on main).
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: release-elixir
+  cancel-in-progress: false
+
+jobs:
+  check-ref:
+    name: Check release ref
+    if: ${{ github.repository == 'isent-dev/isent-elixir' && (github.event.repository.visibility == 'public' || github.event_name == 'workflow_dispatch') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      mode: ${{ steps.check.outputs.mode }}
+      version: ${{ steps.check.outputs.version }}
+      release_sha: ${{ steps.check.outputs.release_sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Authorize exact ref and target commit
+        id: check
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_PUBLISH: ${{ inputs.publish }}
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$EVENT_NAME" = "push" ] || [ "$INPUT_PUBLISH" != "true" ]; then
+            if [ "$REF" != "refs/heads/main" ]; then
+              echo "::error title=Release refused::Release PR automation must run on exact refs/heads/main (got $REF)."
+              exit 1
+            fi
+            printf 'mode=release-please\n' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git fetch --no-tags origin "$SHA"
+          git show "$SHA:.release-please-manifest.json" > "$RUNNER_TEMP/tag-manifest.json"
+          node scripts/release/guard.mjs release-tag elixir "$REF" "$SHA" --manifest "$RUNNER_TEMP/tag-manifest.json"
+          version="${REF#refs/tags/v}"
+          node scripts/release/guard.mjs version semver "$version"
+          printf 'mode=publish\nversion=%s\nrelease_sha=%s\n' "$version" "$SHA" >> "$GITHUB_OUTPUT"
+
+  release-please:
+    name: Release Please
+    needs: check-ref
+    if: needs.check-ref.outputs.mode == 'release-please' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    outputs:
+      release_created: ${{ steps.rp.outputs.release_created }}
+      version: ${{ steps.rp.outputs.version }}
+      tag_name: ${{ steps.rp.outputs.tag_name }}
+      sha: ${{ steps.rp.outputs.sha }}
+    steps:
+      - uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+        id: rp
+        with:
+          target-branch: main
+          token: ${{ secrets.RELEASE_PR_TOKEN || github.token }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+  build:
+    name: Build Elixir Hex package and docs
+    needs: [check-ref, release-please]
+    if: ${{ always() && !cancelled() && github.event.repository.visibility == 'public' && ((needs.release-please.result == 'success' && needs.release-please.outputs.release_created == 'true') || (needs.check-ref.result == 'success' && needs.check-ref.outputs.mode == 'publish')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      MIX_ENV: dev
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.release-please.outputs.sha || needs.check-ref.outputs.release_sha }}
+          persist-credentials: false
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
+        with:
+          otp-version: "27.3"
+          elixir-version: "1.19.7"
+      - run: mix deps.get
+      - name: Compile and build the docs
+        run: |
+          mix compile
+          mix docs
+      - name: Build the package and docs tarballs
+        run: |
+          version=$(jq -r '.["."]' "$GITHUB_WORKSPACE/.release-please-manifest.json")
+          node "$GITHUB_WORKSPACE/scripts/release/guard.mjs" version semver "$version"
+          mkdir -p "$RUNNER_TEMP/hex-out"
+          mix hex.build --output "$RUNNER_TEMP/hex-out/isent-$version.tar"
+          test -f doc/index.html
+          out="$RUNNER_TEMP/hex-out/isent-$version-docs.tar.gz"
+          (
+            cd doc
+            doc_list="$RUNNER_TEMP/hex-doc-files"
+            find . -type f -not -path '*/.*' | sed 's|^\./||' | LC_ALL=C sort > "$doc_list"
+            tar -czf "$out" --owner=0 --group=0 --numeric-owner -T "$doc_list"
+          )
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: elixir-release-tarballs
+          path: ${{ runner.temp }}/hex-out/*
+          retention-days: 1
+          if-no-files-found: error
+
+  publish:
+    name: Elixir -> Hex
+    needs: [check-ref, release-please, build]
+    if: ${{ always() && !cancelled() && github.event.repository.visibility == 'public' && needs.build.result == 'success' && ((needs.release-please.result == 'success' && needs.release-please.outputs.release_created == 'true') || (needs.check-ref.result == 'success' && needs.check-ref.outputs.mode == 'publish')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: release
+      url: https://hex.pm/packages/isent
+    permissions:
+      contents: read
+    # No Erlang/Elixir runtime or Mix task executes in this job: tarballs were built in build without secrets.
+    steps:
+      - name: Check HEX_API_KEY
+        env:
+          HEX_API_KEY: ${{ secrets.HEX_API_KEY }}
+        run: |
+          if [ -z "$HEX_API_KEY" ]; then echo "::error::Set the HEX_API_KEY secret"; exit 1; fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.release-please.outputs.sha || needs.check-ref.outputs.release_sha }}
+          sparse-checkout: |
+            scripts/release
+            .release-please-manifest.json
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: elixir-release-tarballs
+          path: ${{ runner.temp }}/hex-out
+      - name: Locate built tarballs
+        id: package
+        run: |
+          version=$(jq -r '.["."]' "$GITHUB_WORKSPACE/.release-please-manifest.json")
+          node "$GITHUB_WORKSPACE/scripts/release/guard.mjs" version semver "$version"
+          pkg="$RUNNER_TEMP/hex-out/isent-$version.tar"
+          docs="$RUNNER_TEMP/hex-out/isent-$version-docs.tar.gz"
+          test -f "$pkg"
+          test -f "$docs"
+          {
+            echo "version=$version"
+            echo "file=$pkg"
+            echo "docs=$docs"
+          } >> "$GITHUB_OUTPUT"
+      - name: Already on Hex?
+        id: registry
+        env:
+          PACKAGE_VERSION: ${{ steps.package.outputs.version }}
+          PACKAGE_FILE: ${{ steps.package.outputs.file }}
+        run: node "$GITHUB_WORKSPACE/scripts/release/registry.mjs" hex --version "$PACKAGE_VERSION" --tarball "$PACKAGE_FILE"
+      - name: Upload the package to Hex
+        if: steps.registry.outputs.published != 'true'
+        env:
+          HEX_API_KEY: ${{ secrets.HEX_API_KEY }}
+          PACKAGE_FILE: ${{ steps.package.outputs.file }}
+        run: node scripts/release/hex-upload.mjs package --name isent --tarball "$PACKAGE_FILE"
+      - name: Upload the docs to Hex
+        if: steps.registry.outputs.published != 'true' || steps.registry.outputs.docs != 'true'
+        env:
+          HEX_API_KEY: ${{ secrets.HEX_API_KEY }}
+          PACKAGE_VERSION: ${{ steps.package.outputs.version }}
+          DOCS_FILE: ${{ steps.package.outputs.docs }}
+        run: node scripts/release/hex-upload.mjs docs --name isent --version "$PACKAGE_VERSION" --tarball "$DOCS_FILE"

@@ -1,0 +1,102 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: OTP ${{ matrix.otp }} / Elixir ${{ matrix.elixir }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON((github.event.repository.visibility == 'public' || github.event_name == 'workflow_dispatch') && '[{"otp":"26.2","elixir":"1.15.8","lint":true},{"otp":"27.3","elixir":"1.19.7","lint":false}]' || '[{"otp":"26.2","elixir":"1.15.8","lint":true}]') }}
+    env:
+      MIX_ENV: test
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
+        id: beam
+        with:
+          otp-version: ${{ matrix.otp }}
+          elixir-version: ${{ matrix.elixir }}
+      - name: Cache deps and _build
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            deps
+            _build
+          key: mix-${{ runner.os }}-${{ steps.beam.outputs.otp-version }}-${{ steps.beam.outputs.elixir-version }}-${{ hashFiles('mix.lock') }}
+          restore-keys: mix-${{ runner.os }}-${{ steps.beam.outputs.otp-version }}-${{ steps.beam.outputs.elixir-version }}-
+      - name: Cache Dialyzer PLTs
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: priv/plts
+          key: plt-${{ runner.os }}-${{ steps.beam.outputs.otp-version }}-${{ steps.beam.outputs.elixir-version }}-${{ hashFiles('mix.lock') }}
+          restore-keys: plt-${{ runner.os }}-${{ steps.beam.outputs.otp-version }}-${{ steps.beam.outputs.elixir-version }}-
+      - run: mix deps.get
+      - run: mix compile --warnings-as-errors
+      - name: Format
+        if: matrix.lint
+        run: mix format --check-formatted
+      - run: mix credo --strict
+      - run: mix test
+      - name: Dialyzer
+        run: mix dialyzer --format github
+      - name: Smoke program compiles
+        env:
+          ISENT_API_KEY: ""
+        run: |
+          mix run -e '{_, diagnostics} = Code.with_diagnostics([log: true], fn -> Code.require_file("examples/smoke.exs") end)
+          if diagnostics != [], do: System.halt(1)'
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        if: matrix.lint
+        with:
+          bun-version-file: tests/contract/prism/package.json
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: matrix.lint
+        with:
+          node-version: 24
+      - name: Contract tests against a Prism mock
+        if: matrix.lint
+        run: |
+          (cd tests/contract/prism && bun install --frozen-lockfile --ignore-scripts)
+          tests/contract/prism/node_modules/.bin/prism mock -h 127.0.0.1 -p 4010 openapi/isent.openapi.json > prism.log 2>&1 &
+          for _ in $(seq 1 60); do grep -q "listening" prism.log && break; sleep 1; done
+          ISENT_CONTRACT_URL=http://127.0.0.1:4010 mix test.contract
+
+  release-guards:
+    name: Verify release guard scripts
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Verify guard.mjs and registry.mjs load cleanly
+        run: |
+          node scripts/release/guard.mjs version semver 1.0.0
+          node --input-type=module -e '
+            import * as reg from "./scripts/release/registry.mjs";
+            if (typeof reg.checkNpm !== "function" || typeof reg.checkGo !== "function") process.exit(1);
+            const hex = await import("./scripts/release/hex-upload.mjs");
+            if (!hex) process.exit(1);
+          '
