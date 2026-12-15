@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.0](https://github.com/isent-dev/isent-elixir/compare/v1.1.0...v1.2.0) (2026-12-15)
+
+
+### Features
+
+* support inline email attachments ([#7](https://github.com/isent-dev/isent-elixir/issues/7)) ([46c0d13](https://github.com/isent-dev/isent-elixir/commit/46c0d13b62b2628640292c1597a06d08902b6a07))
+
 ## [1.1.0](https://github.com/isent-dev/isent-elixir/compare/v1.0.1...v1.1.0) (2026-12-15)
 
 
