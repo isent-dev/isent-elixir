@@ -18,7 +18,8 @@ defmodule Isent.Events do
     input: :body,
     idempotent: true,
     doc: """
-    Sends an event, which starts a run in every active automation it triggers.
+    Starts matching automations. A partial 202 sets `:limit_reached` to true alongside `:runs`.
+    If the monthly allowance blocks all matching runs, the API returns 429 `:monthly_quota_exceeded`.
 
     Params: `event` (required), `contact_id` or `email`, and `payload` (your own keys, sent as given).
     """

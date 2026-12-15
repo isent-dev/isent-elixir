@@ -12,7 +12,7 @@ defmodule Isent.Decoder do
     default_subscription delayType deleted description detail diagnostic dns_provider domain_id duration_ms editor email
     email_id emails error event event_id event_type events expiresAt expires_at failing_since fallback feedbackType filename
     filter first_name from has_more headers html id inbox_id ipAddress ip_pool key last_attempt_at
-    last_checked_at last_event last_name last_used_at link message message_id mode name next_attempt_at object
+    last_checked_at last_event last_name last_used_at limit_reached link message message_id mode name next_attempt_at object
     occurred_at open_tracking parent_key_id payload permission preview_text priority properties published_version reason
     receiving recipient_count recipients record records region reply_to required response_body response_status
     return_path runs scheduled_at segment_id segment_ids sending sent_at signing_secret size smtpResponse
