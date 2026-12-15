@@ -34,8 +34,9 @@ defmodule Isent.Emails do
 
     Params: `from`, `to` (required), `cc`, `bcc`, `reply_to`, `subject`, `html`, `text`, `tags` (a list of
     `%{name: ..., value: ...}`, each with a `name` and a `value`), `headers` (sent as given), `attachments` (see
-    `Isent.Attachment`: each a `filename`, base64 `content` and a `content_type`, or a `url` downloaded now), `scheduled_at` (ISO 8601, a
-    `DateTime` or text such as `"in 1 hour"`) and `template` (the template's `id` and its `variables`, sent as given).
+    `Isent.Attachment` for `filename`, base64 `content`, `content_type`, `url` and optional inline `content_id`),
+    `scheduled_at` (ISO 8601, a `DateTime` or text such as `"in 1 hour"`) and `template` (the template's `id`
+    and its `variables`, sent as given).
     """
   )
 
@@ -86,7 +87,10 @@ defmodule Isent.Emails do
     method: :get,
     path: "/emails/{id}",
     args: [:id],
-    doc: "Retrieves an email with its content and delivery events."
+    doc: """
+    Retrieves an email with its content and delivery events. Attachment metadata includes `contentType`
+    and an optional `content_id` for inline attachments.
+    """
   )
 
   operation(:update,

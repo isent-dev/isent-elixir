@@ -14,13 +14,15 @@ defmodule Isent.Attachment do
       })
 
   The content type is guessed from the filename (via `MIME`) unless you pass `:content_type`. Attachments of
-  one email total at most 3 MB.
+  one email total at most 3 MB. For an inline image, pass `content_id: "logo"` and use
+  `<img src="cid:logo">` in your HTML. Give each attachment a unique ID of 1–78 characters per message,
+  optionally ending in `@domain`. Omit angle brackets and the `cid:` prefix from the ID itself.
 
   An attachment can also come from a URL: `from_url/2` downloads it now, `url/2` (and `url!/2`) builds an
   `%Isent.Attachment{}` downloaded when `Isent.Emails.send/3` sends, and plain `%{url: "https://..."}` maps work too.
   `%Isent.Attachment{}` implements `Inspect` so `inspect/1`, `Logger` and crash reports redact signed URLs to their
   origin (`https://files.acme.com`), URL-derived filenames to `"[from-url]"`, and base64 payloads to their character
-  length, while `Jason.Encoder` / `JSON.Encoder` emit the wire JSON (`%{filename, content, content_type}`).
+  length, while `Jason.Encoder` / `JSON.Encoder` emit the wire JSON with the optional `content_id`.
   Caller-owned plain maps (`%{url: ...}`) and encoded wire JSON payloads retain their literal fields; use
   `Isent.Attachment.url!/2` or `from_url/2` when values may be inspected or logged. Only `http` and `https` URLs are
   fetched; at most 10 redirects are followed, each checked before it is followed: never to another scheme, never from
@@ -31,12 +33,14 @@ defmodule Isent.Attachment do
 
   alias Isent.Error
 
-  defstruct [:filename, :content, :content_type, :url, url_derived_filename: false]
+  @fields [:filename, :content, :content_type, :content_id, :url]
+  defstruct @fields ++ [url_derived_filename: false]
 
   @type t :: %__MODULE__{
           filename: String.t() | nil,
           content: String.t() | nil,
           content_type: String.t() | nil,
+          content_id: String.t() | nil,
           url: String.t() | nil,
           url_derived_filename: boolean()
         }
@@ -52,14 +56,16 @@ defmodule Isent.Attachment do
 
     * `:filename` - the name the recipient sees. Default: the file's basename (`from_path/2` only).
     * `:content_type` - default: guessed from the filename.
+    * `:content_id` - optional bare Content-ID for inline attachments.
   """
-  @type options :: [filename: String.t(), content_type: String.t()]
+  @type options :: [filename: String.t(), content_type: String.t(), content_id: String.t()]
 
   @typedoc """
   Options of `from_url/2`:
 
     * `:filename` - default: the URL's last path segment, decoded.
     * `:content_type` - default: the response's `content-type`, else guessed from the filename.
+    * `:content_id` - optional bare Content-ID for inline attachments.
     * `:receive_timeout` - milliseconds to wait for the server. Default: 30000.
     * `:req_options` - transport options for `Req` (`:plug`, `:adapter`, `:finch`, `:connect_options`, `:inet6`,
       `:pool_timeout`); others are ignored.
@@ -67,6 +73,7 @@ defmodule Isent.Attachment do
   @type url_options :: [
           filename: String.t(),
           content_type: String.t(),
+          content_id: String.t(),
           receive_timeout: non_neg_integer(),
           req_options: keyword()
         ]
@@ -102,6 +109,7 @@ defmodule Isent.Attachment do
     %__MODULE__{
       filename: filename,
       content: Base.encode64(content),
+      content_id: Keyword.get(opts, :content_id),
       content_type: Keyword.get_lazy(opts, :content_type, fn -> MIME.from_path(filename) end)
     }
   end
@@ -118,6 +126,7 @@ defmodule Isent.Attachment do
          url: URI.to_string(uri),
          filename: Keyword.get(opts, :filename),
          content_type: Keyword.get(opts, :content_type),
+         content_id: Keyword.get(opts, :content_id),
          url_derived_filename: not Keyword.has_key?(opts, :filename)
        }}
     end
@@ -146,7 +155,8 @@ defmodule Isent.Attachment do
          {:ok, filename} <- url_filename(uri, opts) do
       type = Keyword.get(opts, :content_type) || response_type
       derived = not Keyword.has_key?(opts, :filename)
-      bin_opts = if type, do: [content_type: type], else: []
+      bin_opts = Keyword.take(opts, [:content_id])
+      bin_opts = if type, do: [{:content_type, type} | bin_opts], else: bin_opts
       {:ok, %{from_binary(body, filename, bin_opts) | url_derived_filename: derived}}
     end
   end
@@ -180,7 +190,7 @@ defmodule Isent.Attachment do
 
   defp resolve_one(%__MODULE__{url: url} = attachment, opts) when is_binary(url) do
     given =
-      [filename: attachment.filename, content_type: attachment.content_type]
+      [filename: attachment.filename, content_type: attachment.content_type, content_id: attachment.content_id]
       |> Enum.reject(fn {_k, v} -> is_nil(v) end)
 
     from_url(url, given ++ opts)
@@ -196,7 +206,7 @@ defmodule Isent.Attachment do
       {_key, url} ->
         given =
           for {key, value} <- attachment,
-              to_string(key) in ["filename", "content_type"],
+              to_string(key) in ["filename", "content_type", "content_id"],
               value != nil,
               do: {String.to_existing_atom(to_string(key)), value}
 
@@ -399,14 +409,14 @@ defmodule Isent.Attachment do
   end
 
   @impl Access
-  def fetch(%__MODULE__{} = attachment, key) when key in [:filename, :content, :content_type, :url],
+  def fetch(%__MODULE__{} = attachment, key) when key in @fields,
     do: Map.fetch(attachment, key)
 
   def fetch(%__MODULE__{}, _key), do: :error
 
   @impl Access
   def get_and_update(%__MODULE__{} = attachment, key, fun)
-      when key in [:filename, :content, :content_type, :url] do
+      when key in @fields do
     current = Map.get(attachment, key)
 
     case fun.(current) do
@@ -424,7 +434,7 @@ defmodule Isent.Attachment do
     do: raise(KeyError, key: key, term: __MODULE__)
 
   @impl Access
-  def pop(%__MODULE__{} = attachment, key) when key in [:filename, :content, :content_type, :url],
+  def pop(%__MODULE__{} = attachment, key) when key in @fields,
     do: {Map.get(attachment, key), Map.put(attachment, key, nil)}
 
   def pop(%__MODULE__{} = attachment, _key), do: {nil, attachment}
@@ -436,15 +446,21 @@ defmodule Isent.Attachment do
           "the URL attachment #{shown_raw_url(url)} must be downloaded through Isent.Emails.send/3 before JSON encoding"
   end
 
-  def to_wire_map(%__MODULE__{filename: filename, content: content, content_type: content_type}) do
-    base = %{filename: filename, content: content}
-    if is_nil(content_type), do: base, else: Map.put(base, :content_type, content_type)
+  def to_wire_map(%__MODULE__{} = attachment) do
+    base = %{filename: attachment.filename, content: attachment.content}
+    base = if is_nil(attachment.content_type), do: base, else: Map.put(base, :content_type, attachment.content_type)
+    if is_nil(attachment.content_id), do: base, else: Map.put(base, :content_id, attachment.content_id)
   end
 
   @doc false
   @spec shown_fields(t()) :: keyword()
   def shown_fields(%__MODULE__{url: url} = attachment) when is_binary(url) do
-    [url: shown_raw_url(url), filename: attachment.filename, content_type: attachment.content_type]
+    [
+      url: shown_raw_url(url),
+      filename: attachment.filename,
+      content_type: attachment.content_type,
+      content_id: attachment.content_id
+    ]
     |> Enum.reject(fn {_k, v} -> is_nil(v) end)
   end
 
@@ -459,7 +475,12 @@ defmodule Isent.Attachment do
         do: "<#{byte_size(attachment.content)} base64 chars>",
         else: nil
 
-    [filename: shown_name, content_type: attachment.content_type, content: shown_content]
+    [
+      filename: shown_name,
+      content_type: attachment.content_type,
+      content_id: attachment.content_id,
+      content: shown_content
+    ]
     |> Enum.reject(fn {_k, v} -> is_nil(v) end)
   end
 

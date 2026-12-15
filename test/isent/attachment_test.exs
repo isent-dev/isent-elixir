@@ -55,6 +55,55 @@ defmodule Isent.AttachmentTest do
              request!().body
   end
 
+  test "sends bare inline IDs from binary and file helpers and omits absent IDs", %{tmp_dir: dir} do
+    respond(200, %{id: "em_1"})
+    path = Path.join(dir, "icon.png")
+    File.write!(path, <<0, 255>>)
+    logo = Attachment.from_binary("abc", "logo.png", content_id: "logo@acme.com")
+    icon = Attachment.from_path!(path, content_id: "icon")
+    plain = Attachment.from_binary("hi", "hello.txt")
+
+    assert logo[:content_id] == "logo@acme.com"
+    assert {"alt", ^plain} = pop_in(put_in(plain[:content_id], "alt")[:content_id])
+
+    email = %{
+      from: "a@acme.com",
+      to: "b@example.com",
+      subject: "Hi",
+      html: ~s(<img src="cid:logo@acme.com"><img src="cid:icon">),
+      attachments: [logo, icon, plain]
+    }
+
+    assert {:ok, %{id: "em_1"}} = Isent.Emails.send(client(), email)
+
+    assert request!().body["attachments"] == [
+             %{
+               "filename" => "logo.png",
+               "content_type" => "image/png",
+               "content" => "YWJj",
+               "content_id" => "logo@acme.com"
+             },
+             %{"filename" => "icon.png", "content_type" => "image/png", "content" => "AP8=", "content_id" => "icon"},
+             %{"filename" => "hello.txt", "content_type" => "text/plain", "content" => "aGk="}
+           ]
+
+    assert_raise ArgumentError, ~r/attachments/, fn -> Isent.Emails.batch(client(), [email]) end
+    assert requests() == []
+  end
+
+  test "sent attachment metadata keeps contentType and optional content_id" do
+    respond(200, %{
+      attachments: [
+        %{filename: "logo.png", contentType: "image/png", content_id: "logo", size: 3},
+        %{filename: "hello.txt", contentType: "text/plain", size: 2}
+      ]
+    })
+
+    assert {:ok, %{attachments: [inline, plain]}} = Isent.Emails.get(client(), "em_1")
+    assert inline == %{filename: "logo.png", contentType: "image/png", content_id: "logo", size: 3}
+    assert plain == %{filename: "hello.txt", contentType: "text/plain", size: 2}
+  end
+
   describe "from_url/2" do
     # A file server: answers by path, and tells the test each URL it was asked for.
     defp files(test \\ self()) do
@@ -108,6 +157,22 @@ defmodule Isent.AttachmentTest do
 
       assert %{content: "aWQsY291bnQ="} =
                Attachment.from_url!("https://files.acme.com/plain", req_options: [plug: files()])
+    end
+
+    test "immediate and deferred URLs retain inline IDs, including string-keyed maps" do
+      url = "https://files.acme.com/plain"
+      assert {:ok, file} = fetch(url, content_id: "one")
+
+      attachments = [
+        file,
+        Attachment.url!(url, content_id: "two"),
+        %{url: url, content_id: "three"},
+        %{"url" => url, "content_id" => "four"}
+      ]
+
+      assert {:ok, resolved} = Attachment.resolve(attachments, req_options: [plug: files()])
+      assert Enum.map(resolved, & &1.content_id) == ["one", "two", "three", "four"]
+      assert Enum.all?(resolved, &(&1.content == "aWQsY291bnQ="))
     end
 
     test "takes only absolute http and https URLs, before any request" do
