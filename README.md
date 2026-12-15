@@ -190,8 +190,10 @@ Isent.Emails.send(%{
   from: "Acme <billing@mail.acme.com>",
   to: "amira@example.com",
   subject: "Your invoice",
+  html: ~s(<img src="cid:logo" alt="Acme">),
   text: "Attached.",
   attachments: [
+    Isent.Attachment.from_binary(logo_png, "logo.png", content_id: "logo"),
     Isent.Attachment.from_path!("priv/invoices/2025-12.pdf"),
     Isent.Attachment.from_binary(csv, "usage.csv", content_type: "text/csv"),
     %{url: "https://files.acme.com/terms.pdf"}
@@ -202,8 +204,15 @@ Isent.Emails.send(%{
 `from_path/2` returns `{:ok, attachment}` or `{:error, reason}`; the content is base64-encoded and the content
 type guessed from the filename. Attachments total at most 3 MB per email.
 
-An attachment given as `Isent.Attachment.url!("https://...")` (or `%{url: ...}`, with optional `filename:` and
-`content_type:`) is downloaded when the email is sent; `Isent.Attachment.from_url/2` downloads one now.
+For an inline image, pass a bare `content_id` of 1–78 characters, optionally ending in `@domain`.
+Give each inline attachment a unique ID within the email and omit angle brackets.
+Put the `cid:` prefix only in the HTML reference.
+`Isent.Emails.get/1` returns each attachment's `contentType` and the `content_id` when supplied.
+Batch sends do not support attachments.
+
+An attachment given as `Isent.Attachment.url!("https://...")` (or `%{url: ...}` with optional `filename:`,
+`content_type:` and `content_id:`) is downloaded when the email is sent. `Isent.Attachment.from_url/2`
+downloads one now.
 `%Isent.Attachment{}` structs returned by `from_path/2`, `from_binary/3`, `from_url/2` and `url/2` implement `Inspect`
 to redact signed URLs to their origin, URL-derived filenames to `"[from-url]"` and base64 payloads to their character
 count in `inspect/1`, `Logger` and crash reports, while caller-owned plain maps (`%{url: ...}`) and encoded wire JSON
@@ -306,9 +315,11 @@ new()
 ```
 
 It maps `from`, `to`, `cc`, `bcc`, `reply_to`, `subject`, `html_body`, `text_body`, `headers` and `attachments`,
-plus the provider options `:tags`, `:scheduled_at`, `:template` and `:idempotency_key`. `deliver_many/2` sends one
-batch request: an email with attachments or `:scheduled_at` raises an `ArgumentError` before anything is sent
-(deliver it with `deliver/2`), and the batch's idempotency key is the one its emails give (different keys raise).
+plus the provider options `:tags`, `:scheduled_at`, `:template` and `:idempotency_key`. A Swoosh attachment with
+`type: :inline` uses its `:cid` or a valid filename as the inline Content-ID. For a filename that contains
+spaces or exceeds 78 characters, set `:cid` explicitly or the file will be sent as a regular attachment.
+`deliver_many/2` sends one batch request. An email with attachments or `:scheduled_at` raises an `ArgumentError`
+before sending. Use `deliver/2` for those messages. Batch emails must share one idempotency key.
 
 ## Contributing
 

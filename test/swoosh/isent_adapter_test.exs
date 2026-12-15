@@ -60,6 +60,36 @@ defmodule Swoosh.Adapters.IsentTest do
            }
   end
 
+  test "deliver/2 uses an inline attachment's cid or filename and leaves regular attachments alone" do
+    respond(200, %{id: "em_1"})
+
+    email =
+      email()
+      |> html_body(~s(<img src="cid:logo"><img src="cid:icon.png">))
+      |> attachment(Swoosh.Attachment.new({:data, "a"}, filename: "brand.png", type: :inline, cid: "logo"))
+      |> attachment(Swoosh.Attachment.new({:data, "b"}, filename: "icon.png", type: :inline))
+      |> attachment(Swoosh.Attachment.new({:data, "c"}, filename: "data.csv", cid: "unused"))
+
+    assert {:ok, %{id: "em_1"}} = Adapter.deliver(email, @config)
+    files = Map.new(request!().body["attachments"], &{&1["filename"], &1})
+    assert files["brand.png"]["content_id"] == "logo"
+    assert files["icon.png"]["content_id"] == "icon.png"
+    refute Map.has_key?(files["data.csv"], "content_id")
+  end
+
+  test "inline filenames that are invalid IDs keep the original attachment unless given a cid" do
+    for filename <- ["bad name.png", "<logo>", "cid:logo", "logo@a@b", String.duplicate("a", 79)] do
+      for cid <- [nil, filename] do
+        inline = Swoosh.Attachment.new({:data, "a"}, filename: filename, type: :inline, cid: cid)
+        assert %{attachments: [file]} = Adapter.params(attachment(email(), inline))
+        refute Map.has_key?(file, :content_id)
+      end
+    end
+
+    explicit = Swoosh.Attachment.new({:data, "b"}, filename: "my logo.png", type: :inline, cid: "logo")
+    assert %{attachments: [%{content_id: "logo"}]} = Adapter.params(attachment(email(), explicit))
+  end
+
   test "deliver/2 sends a template and an idempotency key" do
     respond(200, %{"id" => "em_1"})
 

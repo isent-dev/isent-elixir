@@ -10,7 +10,7 @@ defmodule Isent.SpecCoverageTest do
   @document @spec_path |> File.read!() |> Jason.decode!()
 
   # Request fields the spec lists that the SDK refuses before sending, because the API rejects them.
-  @not_accepted %{"emails.batch" => ~w(attachments filename content content_type scheduled_at)}
+  @not_accepted %{"emails.batch" => ~w(attachments filename content content_type content_id scheduled_at)}
 
   defp spec, do: @document
 

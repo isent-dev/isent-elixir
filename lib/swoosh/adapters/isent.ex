@@ -17,7 +17,9 @@ if Code.ensure_loaded?(Swoosh.Adapter) do
     ## What is sent
 
     `from`, `to`, `cc`, `bcc`, `reply_to`, `subject`, `html_body`, `text_body`, `headers` and `attachments`
-    (inline attachments are sent as regular attachments). Provider options:
+    are sent. For `type: :inline`, the adapter uses the attachment's `:cid` or its filename if it is a valid ID.
+    If a filename cannot serve as an ID, pass `:cid` explicitly to display the attachment inline.
+    Use a bare ID such as `"logo"` and reference it with `<img src="cid:logo">`. Provider options:
 
       * `:tags` - a list of `%{name: ..., value: ...}`, or a map or keyword list of name to value;
       * `:scheduled_at` - an ISO 8601 string, a `DateTime`, or text such as `"in 1 hour"`;
@@ -168,11 +170,21 @@ if Code.ensure_loaded?(Swoosh.Adapter) do
       %{
         filename: attachment.filename,
         content: Swoosh.Attachment.get_content(attachment, :base64),
-        content_type: attachment.content_type
+        content_type: attachment.content_type,
+        content_id: content_id(attachment)
       }
       |> Enum.reject(fn {_key, value} -> is_nil(value) end)
       |> Map.new()
     end
+
+    # Swoosh fills in the filename as the CID for path attachments, but leaves it nil for in-memory files.
+    defp content_id(%{type: :inline, cid: cid, filename: filename}) when not is_nil(cid) and cid != filename, do: cid
+
+    defp content_id(%{type: :inline, filename: filename}) when is_binary(filename) and byte_size(filename) in 1..78 do
+      if Regex.match?(~r/\A[A-Za-z0-9._+-]+(?:@[A-Za-z0-9.-]+)?\z/, filename), do: filename
+    end
+
+    defp content_id(_attachment), do: nil
 
     defp tags(nil), do: nil
 
