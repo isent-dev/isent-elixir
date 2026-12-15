@@ -12,6 +12,21 @@ defmodule Isent.RequestTest do
   @ok {200, %{"id" => "em_1"}, []}
 
   describe "requests" do
+    test "partial event acceptance exposes the limit and started runs" do
+      run = %{"object" => "automation_run", "id" => "run_1", "automation_id" => "au_1", "status" => "running"}
+
+      respond(202, %{
+        "object" => "event",
+        "event" => "order.paid",
+        "contact_id" => "con_1",
+        "runs" => [run],
+        "limit_reached" => true
+      })
+
+      assert {:ok, %{limit_reached: true, runs: [%{id: "run_1"}]}} =
+               Isent.Events.send(client(), event: "order.paid", contact_id: "con_1")
+    end
+
     test "send the API key, user agent and JSON headers" do
       respond(200, %{"id" => "em_1"})
       Isent.Emails.send(client(), @email)
