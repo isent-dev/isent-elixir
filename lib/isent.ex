@@ -10,7 +10,8 @@ defmodule Isent do
           html: "<p>Welcome!</p>"
         })
 
-  Every operation of the API has a function in a resource module (`Isent.Emails`, `Isent.Domains`,
+  Every operation of the API has a function in a resource module (`Isent.Emails`, `Isent.ReceivedEmails`,
+  `Isent.ReceivedEmails.Attachments`, `Isent.Domains`,
   `Isent.ApiKeys`, `Isent.Contacts`, `Isent.Segments`, `Isent.Topics`, `Isent.Broadcasts`, `Isent.Templates`,
   `Isent.Events`, `Isent.Webhooks` and `Isent.Suppressions`). Each function:
 
@@ -22,10 +23,11 @@ defmodule Isent do
 
   ## Response data
 
-  Responses are maps. Every key the API documents is an atom with exactly the API's name (`:id`, `:created_at`,
+  Attachment downloads return a binary. JSON responses are maps.
+  Every key the API documents is an atom with exactly the API's name (`:id`, `:created_at`,
   `:has_more`); keys the API adds later arrive as strings until the SDK knows them. Your own data is never
   turned into atoms: contact `properties`, email `headers`, template `variables`, segment `filter`, event and
-  delivery `payload`, and the `data` of an email's delivery events stay string-keyed maps. Timestamps are ISO
+  delivery `payload`, and delivery and sandbox event `data` stay string-keyed maps. Timestamps are ISO
   8601 strings.
   """
 
@@ -53,7 +55,7 @@ defmodule Isent do
         ]
 
   @typedoc "A decoded response body (see the module docs)."
-  @type data :: map()
+  @type data :: map() | binary()
 
   @typedoc "What every API function returns."
   @type result :: {:ok, data() | Isent.Response.t()} | {:error, Isent.Error.t()}

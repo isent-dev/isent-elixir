@@ -63,7 +63,8 @@ Isent.Contacts.update(client, "amira@example.com", %{properties: %{"plan" => "pr
 Params are maps or keyword lists with the API's snake_case names. A function whose params are optional (lists,
 `Isent.Broadcasts.send/3`) takes them before the options: `Isent.Emails.list(%{}, with_response: true)`.
 
-The resources mirror the API: `Isent.Emails`, `Isent.Domains`, `Isent.ApiKeys`, `Isent.Contacts`
+The resources mirror the API: `Isent.Emails`, `Isent.ReceivedEmails`
+(`Isent.ReceivedEmails.Attachments`), `Isent.Domains`, `Isent.ApiKeys`, `Isent.Contacts`
 (`Isent.Contacts.Topics`), `Isent.Segments` (`Isent.Segments.Contacts`), `Isent.Topics`, `Isent.Broadcasts`,
 `Isent.Templates`, `Isent.Events`, `Isent.Webhooks` (`Isent.Webhooks.Deliveries`) and `Isent.Suppressions`.
 Function names follow the operation ids: `emails.send` is `Isent.Emails.send`, `webhooks.rotateSecret` is
@@ -71,10 +72,11 @@ Function names follow the operation ids: `emails.send` is `Isent.Emails.send`, `
 
 ### Response data
 
-Responses are maps. Every key the API documents is an atom with exactly the API's name (`:id`, `:created_at`,
+Attachment downloads return a binary. JSON responses are maps.
+Every key the API documents is an atom with exactly the API's name (`:id`, `:created_at`,
 `:has_more`). Keys the API adds later arrive as strings until the SDK knows them. Your own data is never turned
 into atoms: contact `properties`, email `headers`, template `variables`, segment `filter`, event and delivery
-`payload`, and the `data` of an email's delivery events keep string keys. Timestamps are ISO 8601 strings.
+`payload`, and delivery and sandbox event `data` keep string keys. Timestamps are ISO 8601 strings.
 
 Two responses carry a secret and are structs instead, so that `inspect` (and so `IO.inspect`, Logger and crash
 reports) shows it as `"[redacted]"`: `Isent.ApiKeys.create` returns an `Isent.ApiKeyCreated` (its `token`), and
@@ -140,7 +142,7 @@ Isent.Response.rate_limit(response)
 
 ## Pagination
 
-Paginated lists (`Isent.Emails`, `Isent.Contacts`, `Isent.Broadcasts`, `Isent.Suppressions`,
+Paginated lists (`Isent.Emails`, `Isent.ReceivedEmails`, `Isent.Contacts`, `Isent.Broadcasts`, `Isent.Suppressions`,
 `Isent.Webhooks.Deliveries`) have a `stream` function: a lazy `Stream` that fetches the next page only when you
 need it, and raises an `Isent.Error` if a page fails.
 
@@ -152,6 +154,34 @@ Isent.Contacts.stream(segment_id: "seg_...", limit: 100)
 
 `list` returns one page (`%{object: "list", has_more: true, data: [...]}`); pass the last id as `after` for the
 next.
+
+## Preview a sandbox message
+
+```elixir
+{:ok, %{preview: preview, event: event}} =
+  Isent.Emails.simulate(
+    from: "hello@mail.acme.com",
+    to: "amira@example.com",
+    subject: "Welcome",
+    text: "Hello!",
+    event: "email.delivered"
+  )
+```
+
+## Receiving email
+
+```elixir
+{:ok, page} = Isent.ReceivedEmails.list(recipient: "support@example.com", limit: 10)
+
+with [message | _] <- page.data,
+     {:ok, email} <- Isent.ReceivedEmails.get(message.id),
+     %{id: attachment_id} <- Enum.find(email.attachments, & &1.available) do
+  Isent.ReceivedEmails.Attachments.download(email.id, attachment_id)
+end
+```
+
+Use `query` or `domain_id` to narrow the list. Each download returns the original bytes in memory.
+Pass `with_response: true` to access the headers and the binary in `response.data`.
 
 ## Attachments
 

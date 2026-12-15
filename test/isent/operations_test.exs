@@ -24,6 +24,30 @@ defmodule Isent.OperationsTest do
     {"emails.update", Isent.Emails, :update, ["em_1", %{scheduled_at: "in 1 hour"}], "PATCH", "/v1/emails/em_1",
      {:body, %{"scheduled_at" => "in 1 hour"}}},
     {"emails.cancel", Isent.Emails, :cancel, ["em_1"], "POST", "/v1/emails/em_1/cancel", nil},
+    {"emails.simulate", Isent.Emails, :simulate, [Map.put(@email, :event, "email.delivered")], "POST",
+     "/v1/sandbox/emails",
+     {:body,
+      %{
+        "from" => "Acme <hello@mail.acme.com>",
+        "to" => "amira@example.com",
+        "subject" => "Hi",
+        "text" => "Hello",
+        "event" => "email.delivered"
+      }}},
+    {"receivedEmails.list", Isent.ReceivedEmails, :list,
+     [[limit: 2, after: "em_1", recipient: "a+b@example.com", query: "Q1 & Q2", domain_id: "dom_1"]], "GET",
+     "/v1/received-emails",
+     {:query,
+      %{
+        "limit" => "2",
+        "after" => "em_1",
+        "recipient" => "a+b@example.com",
+        "query" => "Q1 & Q2",
+        "domain_id" => "dom_1"
+      }}},
+    {"receivedEmails.get", Isent.ReceivedEmails, :get, ["em/1"], "GET", "/v1/received-emails/em%2F1", nil},
+    {"receivedEmails.attachments.download", Isent.ReceivedEmails.Attachments, :download, ["em/1", "att 1?#"], "GET",
+     "/v1/received-emails/em%2F1/attachments/att%201%3F%23", nil},
     {"domains.list", Isent.Domains, :list, [], "GET", "/v1/domains", nil},
     {"domains.create", Isent.Domains, :create, [%{name: "mail.acme.com", region: "eu-west-1", tls: "opportunistic"}],
      "POST", "/v1/domains", {:body, %{"name" => "mail.acme.com", "region" => "eu-west-1", "tls" => "opportunistic"}}},
@@ -107,9 +131,10 @@ defmodule Isent.OperationsTest do
      "/v1/suppressions/x+tag@example.com", nil}
   ]
 
-  test "covers all 60 operations of the spec" do
-    ids = Enum.map(@operations, &elem(&1, 0))
-    assert length(Enum.uniq(ids)) == 60
+  test "covers every operation of the spec exactly once" do
+    paths = "openapi/isent.openapi.json" |> File.read!() |> Jason.decode!() |> Map.fetch!("paths")
+    ids = for {_path, methods} <- paths, {_method, %{"operationId" => id}} <- methods, do: id
+    assert Enum.sort(ids) == @operations |> Enum.map(&elem(&1, 0)) |> Enum.sort()
   end
 
   for {id, module, function, args, method, path, expected} <- @operations do
@@ -122,26 +147,28 @@ defmodule Isent.OperationsTest do
 
     describe id do
       test "sends #{method} #{path} with an explicit client" do
-        respond(200, %{"id" => "x_1", "object" => "thing"})
+        respond_success(@module)
 
-        assert {:ok, %{id: "x_1", object: "thing"}} = apply(@module, @function, [client() | @args])
+        assert {:ok, data} = apply(@module, @function, [client() | @args])
+        assert_success(@module, data)
         assert_request(request!(), @method, @path, @expected)
       end
 
       test "works with the default client and per-request options" do
-        respond(200, %{"id" => "x_1"})
+        respond_success(@module)
 
-        assert {:ok, %Isent.Response{data: %{id: "x_1"}, status: 200}} =
+        assert {:ok, %Isent.Response{data: data, status: 200}} =
                  apply(@module, @function, @args ++ default_args(@module, @function, @args) ++ [[with_response: true]])
 
+        assert_success(@module, data)
         request = request!()
         assert request.headers["authorization"] == "Bearer is_test_default"
         assert_request(request, @method, @path, @expected)
       end
 
       test "has a bang variant" do
-        respond(200, %{"id" => "x_1"})
-        assert %{id: "x_1"} = apply(@module, :"#{@function}!", [client() | @args])
+        respond_success(@module)
+        assert_success(@module, apply(@module, :"#{@function}!", [client() | @args]))
 
         respond(404, %{"statusCode" => 404, "name" => "not_found", "message" => "Not found."})
 
@@ -151,6 +178,15 @@ defmodule Isent.OperationsTest do
       end
     end
   end
+
+  @bytes <<0, 255, 128, 0>>
+  defp respond_success(Isent.ReceivedEmails.Attachments),
+    do: respond(200, @bytes, [{"content-type", "application/octet-stream"}])
+
+  defp respond_success(_module), do: respond(200, %{"id" => "x_1", "object" => "thing"})
+
+  defp assert_success(Isent.ReceivedEmails.Attachments, data), do: assert(data == @bytes)
+  defp assert_success(_module, data), do: assert(%{id: "x_1", object: "thing"} = data)
 
   # A list whose params are left out needs them spelled out before the options.
   defp default_args(Isent.Broadcasts, :list, []), do: [%{}]

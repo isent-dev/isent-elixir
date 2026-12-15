@@ -20,6 +20,10 @@ defmodule Isent.ContractTest do
     {"emails.get", &Isent.Emails.get/2, ["em_1"]},
     {"emails.update", &Isent.Emails.update/3, ["em_1", %{scheduled_at: "2030-01-01T09:00:00Z"}]},
     {"emails.cancel", &Isent.Emails.cancel/2, ["em_1"]},
+    {"emails.simulate", &Isent.Emails.simulate/2, [Map.put(@email, :event, "email.delivered")]},
+    {"receivedEmails.list", &Isent.ReceivedEmails.list/2, [%{limit: 2, recipient: "amira@example.com"}]},
+    {"receivedEmails.get", &Isent.ReceivedEmails.get/2, ["em_1"]},
+    {"receivedEmails.attachments.download", &Isent.ReceivedEmails.Attachments.download/3, ["em_1", "att_1"]},
     {"domains.list", &Isent.Domains.list/1, []},
     {"domains.create", &Isent.Domains.create/2, [%{name: "mail.acme.com"}]},
     {"domains.get", &Isent.Domains.get/2, ["dom_1"]},
@@ -90,6 +94,7 @@ defmodule Isent.ContractTest do
   end
 
   for {id, function, args} <- @operations do
+    @operation id
     @function function
     @args args
 
@@ -100,7 +105,7 @@ defmodule Isent.ContractTest do
                apply(info[:module], info[:name], [client() | @args] ++ [[with_response: true]])
 
       assert status in 200..299
-      assert is_map(data)
+      assert if @operation == "receivedEmails.attachments.download", do: is_binary(data), else: is_map(data)
     end
   end
 

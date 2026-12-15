@@ -39,6 +39,20 @@ defmodule Isent.Emails do
     """
   )
 
+  operation(:simulate,
+    id: "emails.simulate",
+    method: :post,
+    path: "/sandbox/emails",
+    prepare: :simulation,
+    input: :body,
+    doc: """
+    Previews a message and simulates an event without delivering email. Supply `from`, `to` (one address or
+    a list), `subject`, `event` and at least one of `html` or `text`. Optionally pass a map of `variables`.
+
+    Choose `email.delivered`, `email.bounced`, `email.complained` or `email.received` for `event`.
+    """
+  )
+
   operation(:batch,
     id: "emails.batch",
     method: :post,
