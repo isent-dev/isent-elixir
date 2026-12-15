@@ -44,12 +44,10 @@ defmodule Isent.TestHelpers do
   defp answer(conn, {:transport_error, reason}), do: Req.Test.transport_error(conn, reason)
 
   defp answer(conn, {status, body, headers}) do
+    conn = Plug.Conn.put_resp_content_type(conn, "application/json")
     conn = Enum.reduce(headers, conn, fn {name, value}, conn -> Plug.Conn.put_resp_header(conn, name, value) end)
     body = if is_binary(body), do: body, else: Jason.encode!(body)
-
-    conn
-    |> Plug.Conn.put_resp_content_type("application/json")
-    |> Plug.Conn.send_resp(status, body)
+    Plug.Conn.send_resp(conn, status, body)
   end
 
   @doc "Answers the given responses in order, one per request (the last one repeats)."

@@ -23,6 +23,11 @@ defmodule Isent.ContractScenariosTest do
     "emails.get" => {Isent.Emails, :get, ["id"], :none},
     "emails.update" => {Isent.Emails, :update, ["id"], :body},
     "emails.cancel" => {Isent.Emails, :cancel, ["id"], :none},
+    "emails.simulate" => {Isent.Emails, :simulate, [], :body},
+    "receivedEmails.list" => {Isent.ReceivedEmails, :list, [], :query},
+    "receivedEmails.get" => {Isent.ReceivedEmails, :get, ["id"], :none},
+    "receivedEmails.attachments.download" =>
+      {Isent.ReceivedEmails.Attachments, :download, ["id", "attachment_id"], :none},
     "domains.list" => {Isent.Domains, :list, [], :none},
     "domains.create" => {Isent.Domains, :create, [], :body},
     "domains.get" => {Isent.Domains, :get, ["id"], :none},

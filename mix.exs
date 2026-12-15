@@ -79,6 +79,8 @@ defmodule Isent.MixProject do
         "Responses with a secret": [Isent.ApiKeyCreated, Isent.WebhookWithSecret],
         Resources: [
           Isent.Emails,
+          Isent.ReceivedEmails,
+          Isent.ReceivedEmails.Attachments,
           Isent.Domains,
           Isent.ApiKeys,
           Isent.Contacts,

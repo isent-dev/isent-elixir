@@ -10,9 +10,9 @@ defmodule Isent.Resource do
   #
   # Spec keys: `:id` (operationId), `:method`, `:path` (with `{placeholders}`), `:args` (path arguments, in order),
   # `:input` (`:none`, `:body` (required), `:optional_body` or `:query`), `:body_type` (`:map` or `:list`),
-  # `:idempotent`, `:stream` (the stream function's name), `:prepare` (`:email` or `:batch`: the body is an email, or
-  # a list of them, that `Isent.Request` prepares before sending), `:as` (a struct module the data becomes, for
-  # responses holding a secret: see `Isent.SecretData`) and `:doc`.
+  # `:idempotent`, `:stream` (the stream function's name), `:prepare` (how `Isent.Request` prepares the body before
+  # sending it, one of `:email`, `:batch` or `:simulation`), `:as` (a struct module the data becomes, for
+  # responses holding a secret: see `Isent.SecretData`), `:response` (`:json` by default, or `:binary`) and `:doc`.
 
   defmacro __using__(_opts) do
     quote do
@@ -62,6 +62,7 @@ defmodule Isent.Resource do
           path: Keyword.fetch!(spec, :path),
           idempotent: Keyword.get(spec, :idempotent, false),
           input: request_input(input),
+          response: Keyword.get(spec, :response, :json),
           prepare: Keyword.get(spec, :prepare),
           as: Keyword.get(spec, :as)
         })

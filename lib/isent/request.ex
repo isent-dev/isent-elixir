@@ -14,8 +14,9 @@ defmodule Isent.Request do
           required(:method) => :get | :post | :patch | :delete,
           required(:path) => String.t(),
           required(:input) => :none | :body | :query,
+          required(:response) => :json | :binary,
           required(:idempotent) => boolean(),
-          optional(:prepare) => :email | :batch | nil,
+          optional(:prepare) => :email | :batch | :simulation | nil,
           optional(:as) => module() | nil
         }
 
@@ -51,7 +52,7 @@ defmodule Isent.Request do
     retryable = operation.method == :get or idempotency_key != nil
     max_retries = if retryable, do: client.max_retries, else: 0
 
-    case run(req, client, max_retries, 0) do
+    case run(req, client, max_retries, 0, operation.response) do
       {:ok, %Response{} = response} ->
         response = %{response | data: shape(Map.get(operation, :as), response.data)}
         if Keyword.get(opts, :with_response, false), do: {:ok, response}, else: {:ok, response.data}
@@ -139,6 +140,10 @@ defmodule Isent.Request do
     |> then(&{:ok, &1})
   end
 
+  defp prepare(:simulation, input, _client, _opts) do
+    {:ok, Map.new(input, &template_variables/1)}
+  end
+
   defp prepare(_prepare, input, _client, _opts), do: {:ok, input}
 
   defp attachments_key(%{attachments: _}), do: :attachments
@@ -183,8 +188,10 @@ defmodule Isent.Request do
   defp without_idempotency_key(headers), do: Enum.reject(headers, fn {name, _} -> name == "idempotency-key" end)
 
   defp build(client, operation, path_args, input, opts, idempotency_key) do
+    accept = if operation.response == :binary, do: "application/octet-stream", else: "application/json"
+
     headers =
-      [{"accept", "application/json"}, {"user-agent", "isent-elixir/#{Isent.version()}"}] ++
+      [{"accept", accept}, {"user-agent", "isent-elixir/#{Isent.version()}"}] ++
         without_idempotency_key(lowercase_headers(client.headers)) ++
         without_idempotency_key(opts |> Keyword.get(:headers, []) |> lowercase_headers()) ++
         [{"authorization", "Bearer #{client.api_key}"}] ++
@@ -253,7 +260,7 @@ defmodule Isent.Request do
   end
 
   # The fields the API takes as JSON objects: an empty keyword list there is an empty object (`headers: []` is `{}`).
-  # `variables` is one only under `template` (a send's variables); a template's own `variables` is a list.
+  # A send and a simulation take variable values as an object. A template defines its variables as a list.
   @object_fields ~w(headers properties filter payload template)
 
   @doc false
@@ -311,8 +318,8 @@ defmodule Isent.Request do
 
   ## Sending
 
-  defp run(req, client, max_retries, attempt) do
-    outcome = attempt(req)
+  defp run(req, client, max_retries, attempt, format) do
+    outcome = attempt(req, format)
 
     case retry_delay(outcome, attempt, attempt < max_retries) do
       nil ->
@@ -320,7 +327,7 @@ defmodule Isent.Request do
 
       delay ->
         client.sleep.(delay)
-        run(req, client, max_retries, attempt + 1)
+        run(req, client, max_retries, attempt + 1, format)
     end
   end
 
@@ -343,14 +350,19 @@ defmodule Isent.Request do
   defp finish({:failure, error}), do: {:error, error}
   defp finish({:response, _status, result, _retry_after}), do: result
 
-  defp attempt(req) do
+  defp attempt(req, format) do
     case Req.request(req) do
-      {:ok, %Req.Response{} = response} -> {:response, response.status, result(response), retry_after(response)}
+      {:ok, %Req.Response{} = response} -> {:response, response.status, result(response, format), retry_after(response)}
       {:error, exception} -> {:failure, transport_error(exception, req)}
     end
   end
 
-  defp result(%Req.Response{status: status, body: body} = response) do
+  # Even an empty file or a file containing valid JSON must arrive byte for byte. Errors still use JSON.
+  defp result(%Req.Response{status: status, body: body} = response, :binary) when status in 200..299 do
+    {:ok, %Response{data: IO.iodata_to_binary(body || ""), status: status, headers: headers(response)}}
+  end
+
+  defp result(%Req.Response{status: status, body: body} = response, _format) do
     headers = headers(response)
     body = if is_binary(body), do: body, else: IO.iodata_to_binary(body || "")
 
