@@ -5,7 +5,7 @@
 
 ### Features
 
-* support received email and sandbox simulations ([#5](https://github.com/isent-dev/isent-elixir/issues/5)) ([9430d0d](https://github.com/isent-dev/isent-elixir/commit/9430d0d0bac9decea2288552ebdb8be8d8e9c9e6))
+* List or retrieve received mail and download attachments with a live full-access key. Simulate delivery, bounce, complaint or inbound events with a test-mode key without a domain restriction. No message is stored or delivered by the simulator. ([#5](https://github.com/isent-dev/isent-elixir/issues/5)) ([9430d0d](https://github.com/isent-dev/isent-elixir/commit/9430d0d0bac9decea2288552ebdb8be8d8e9c9e6))
 
 ## [1.0.1](https://github.com/isent-dev/isent-elixir/compare/v1.0.0...v1.0.1) (2026-12-15)
 
